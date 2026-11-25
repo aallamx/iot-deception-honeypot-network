@@ -1,0 +1,33 @@
+volumes:
+  cowrie-etc:
+  cowrie-var:
+services:
+  cowrie:
+    restart: always
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: cowrie
+    ports:
+      - "2222:2222"
+      - "2223:2223"
+    volumes:
+      - cowrie-etc:/cowrie/cowrie-git/etc
+      - cowrie-var:/cowrie/cowrie-git/var
+      # Keep the single Cowrie identity (Debian 12) editable without a rebuild.
+      - ../etc/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+      # credential_rotation.py rewrites the decoy files on the host; mounting
+      # the whole tree also keeps /etc/issue, /proc/version and friends in sync
+      # with cowrie/honeyfs instead of the copy baked into the image.
+      - ../honeyfs:/cowrie/cowrie-git/honeyfs:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 512m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"

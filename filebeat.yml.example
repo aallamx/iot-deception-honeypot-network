@@ -1,0 +1,159 @@
+# ==============================================================================
+# Filebeat 8.x — IoT honeypot pipeline
+# ==============================================================================
+# Copy this file to /etc/filebeat/filebeat.yml (it is git-ignored) and keep the
+# real secrets in /etc/default/filebeat or in the systemd EnvironmentFile:
+#
+#   ELASTIC_HOST=https://localhost:9200
+#   ELASTIC_USER=filebeat_writer
+#   ELASTIC_PASSWORD=...
+#   ES_CA_CERT=/etc/elasticsearch/certs/http_ca.crt
+#   PROJECT_ROOT=/home/youruser/honeypot
+#   COWRIE_LOG_PATH=/var/lib/docker/volumes/docker_cowrie-var/_data/log/cowrie/cowrie.json
+#
+# Validate before starting:
+#   sudo filebeat test config -c /etc/filebeat/filebeat.yml
+#   sudo filebeat test output -c /etc/filebeat/filebeat.yml
+#
+# Field contract used by attacker_profiler.py / alert.py:
+#   * every event has `honeypot` = cowrie | conpot | dionaea | zeek | suricata
+#   * Cowrie events keep their original JSON fields (src_ip, eventid, username,
+#     password, input, ...) at the document root.
+# ==============================================================================
+
+filebeat.inputs:
+
+  # ---------------------------------------------------------------------------
+  # Cowrie (JSON lines) — written inside the docker_cowrie-var volume.
+  # ---------------------------------------------------------------------------
+  - type: filestream
+    id: cowrie-json
+    enabled: true
+    paths:
+      - "${COWRIE_LOG_PATH:/var/lib/docker/volumes/docker_cowrie-var/_data/log/cowrie/cowrie.json}*"
+    parsers:
+      - ndjson:
+          target: ""
+          overwrite_keys: true
+          add_error_key: true
+    fields:
+      honeypot: cowrie
+      sensor: iot-honeypot
+    fields_under_root: true
+    processors:
+      # Cowrie's own `timestamp` is the event time; keep it as @timestamp.
+      - timestamp:
+          field: timestamp
+          target_field: "@timestamp"
+          layouts:
+            - "2006-01-02T15:04:05.999999Z07:00"
+            - "2006-01-02T15:04:05Z07:00"
+            - "UNIX"
+          ignore_failure: true
+
+  # ---------------------------------------------------------------------------
+  # Conpot (plain text) — bind-mounted at conpot/logs/conpot.log.
+  # ---------------------------------------------------------------------------
+  - type: filestream
+    id: conpot-log
+    enabled: true
+    paths:
+      - "${PROJECT_ROOT:/home/youruser/honeypot}/conpot/logs/conpot.log*"
+    fields:
+      honeypot: conpot
+      sensor: iot-honeypot
+    fields_under_root: true
+
+  # ---------------------------------------------------------------------------
+  # Dionaea (plain text) — bind-mounted at dionaea/var/log/dionaea/.
+  # ---------------------------------------------------------------------------
+  - type: filestream
+    id: dionaea-log
+    enabled: true
+    paths:
+      - "${PROJECT_ROOT:/home/youruser/honeypot}/dionaea/var/log/dionaea/*.log*"
+    fields:
+      honeypot: dionaea
+      sensor: iot-honeypot
+    fields_under_root: true
+
+  # ---------------------------------------------------------------------------
+  # Zeek notices — one directory per Docker bridge (start_zeek.sh).
+  # ---------------------------------------------------------------------------
+  - type: filestream
+    id: zeek-notice
+    enabled: true
+    paths:
+      - "${PROJECT_ROOT:/home/youruser/honeypot}/logs_and_reports/zeek/*/notice.log"
+    exclude_lines: ['^#']
+    fields:
+      honeypot: zeek
+      sensor: iot-honeypot
+    fields_under_root: true
+
+  # ---------------------------------------------------------------------------
+  # Suricata (optional, JSON lines) — enable if Suricata is installed.
+  # ---------------------------------------------------------------------------
+  - type: filestream
+    id: suricata-eve
+    enabled: false
+    paths:
+      - "/var/log/suricata/eve.json"
+    parsers:
+      - ndjson:
+          target: ""
+          overwrite_keys: true
+          add_error_key: true
+    fields:
+      honeypot: suricata
+      sensor: iot-honeypot
+    fields_under_root: true
+
+# ==============================================================================
+# Output
+# ==============================================================================
+
+output.elasticsearch:
+  hosts: ["${ELASTIC_HOST:https://localhost:9200}"]
+  username: "${ELASTIC_USER:elastic}"
+  password: "${ELASTIC_PASSWORD}"
+  # Keep TLS verification ON. Use the ES CA file, not `verification_mode: none`.
+  ssl.certificate_authorities: ["${ES_CA_CERT:/etc/elasticsearch/certs/http_ca.crt}"]
+  ssl.verification_mode: full
+  index: "filebeat-%{+yyyy.MM.dd}"
+
+# The dashboard/profiler query filebeat-*; do not enable ILM here unless you
+# also update those queries.
+setup.ilm.enabled: false
+setup.template.name: "filebeat"
+setup.template.pattern: "filebeat-*"
+setup.template.settings:
+  index.number_of_shards: 1
+
+# Optional: load the stock Kibana dashboards.
+# setup.kibana:
+#   host: "https://localhost:5601"
+#   ssl.certificate_authorities: ["${ES_CA_CERT:/etc/elasticsearch/certs/http_ca.crt}"]
+
+# ==============================================================================
+# Processors / queue / logging
+# ==============================================================================
+
+processors:
+  - add_host_metadata:
+      when.not.contains.tags: forwarded
+
+queue.mem:
+  events: 4096
+  flush.min_events: 512
+  flush.timeout: 5s
+
+logging.level: info
+logging.to_files: true
+logging.files:
+  path: /var/log/filebeat
+  name: filebeat
+  keepfiles: 7
+  permissions: 0644
+
+filebeat.registry.path: /var/lib/filebeat/registry
