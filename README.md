@@ -1,79 +1,151 @@
 # IoT Deception Honeypot Network
 
-A small lab that pretends to be an industrial / IoT network, lets attackers interact with it, records everything they do, and turns the data into alerts, reports and a SOC-style dashboard.
+A self-contained lab that looks like a small industrial site on the network, records everything that touches it, and turns those logs into alerts, attacker profiles, machine-learning anomaly scores and a SOC-style dashboard.
 
-> **Everything an attacker sees is fake.** The hostnames, IP addresses, usernames, passwords, API keys and phone number in the decoy files (`cowrie/honeyfs/`, `conpot/`) are made-up bait. No real credential or personal data is stored in this repository. Real settings (tokens, passwords) live in your own `.env` file, which is git-ignored.
+It is built to be run in an isolated VM. Nothing here belongs on a production network.
 
 ## What it does
 
-1. **Attracts attackers** with three honeypots: a fake Linux gateway (SSH/Telnet), a fake PLC (Modbus, S7, ...) and a malware catcher (SMB, MSSQL, MySQL, MQTT, SIP, ...).
-2. **Watches the network** with Zeek and ships all logs to Elasticsearch through Filebeat.
-3. **Builds a profile for every attacker IP** (threat score, country, AbuseIPDB reputation, commands, passwords tried).
-4. **Finds unusual behaviour** with machine learning (Isolation Forest + K-Means).
-5. **Alerts you** on Telegram, sends a daily PDF report, and shows everything in a read-only dashboard.
+1. **Attracts traffic** with three honeypots: a fake Debian 12 gateway over SSH and Telnet, a fake PLC speaking Modbus, S7comm, EtherNet/IP and FTP, and a malware catcher listening on SMB, RPC, MSSQL, MySQL, MQTT, SIP and PPTP.
+2. **Watches the network** with Zeek, one sensor per Docker bridge, using a custom notice script, and with Suricata on the host.
+3. **Ships every log** through Filebeat into Elasticsearch. Kibana is used for exploration; a local read-only dashboard is the main view.
+4. **Profiles every source IP**: threat score, country, AbuseIPDB reputation, services touched, commands run, credentials tried.
+5. **Finds outliers** with Isolation Forest and K-Means over 19 behavioural features per profile.
+6. **Tells you about it**: real-time Telegram alerts, a daily Telegram summary, a PDF IOC report, and automatic submission of captured samples to the Triage sandbox.
+
+Everything an attacker sees is fake. Hostnames, IP addresses, users, passwords, API keys and the phone number in `cowrie/honeyfs/` and `conpot/` are decoys, regenerated weekly by `credential_rotation.py`. No real credential or personal data is stored in this repository.
+
+## Architecture
+
+```
+                    Internet / lab network
+                             |
+        +--------------------+--------------------+
+        |                    |                    |
+   Cowrie               Conpot               Dionaea
+ SSH 2222            Modbus 502          SMB 445, RPC 135
+ Telnet 2223         S7comm 102          MSSQL 1433, MySQL 3306
+ (Debian 12,         EtherNet/IP 44818   MQTT 1883, SIP 5060
+  scada-gw01)        FTP 21, web 80      PPTP 1723
+        |                    |                    |
+        +----------+---------+--------------------+
+                   |
+              Docker bridges (br-*)
+                   |
+        +----------+-----------+
+        |                      |
+      Zeek                 Suricata
+  one sensor per         (host sensor,
+  bridge, custom          custom rule,
+  notice script           eve.json)
+        |                      |
+        +----------+-----------+
+                   |
+               Filebeat
+                   |
+             Elasticsearch
+              /          \
+          Kibana      soc_proxy.py  (127.0.0.1:8080, read-only)
+                            |
+                     soc_dashboard.html
+
+  attacker_profiler.py  ->  attacker-profiles
+  ml_analyzer.py        ->  ml-analysis, ml-clusters, ml-runs
+  alert.py              ->  Telegram (real time)
+  daily_report.py       ->  Telegram (daily summary)
+  ioc_report.py         ->  PDF report + IOC list
+  uploader.py           ->  Triage sandbox
+```
 
 ## Components
 
-| Layer | Component | Purpose |
+| Layer | Component | What it does |
 |---|---|---|
-| Honeypots | **Cowrie** (SSH/Telnet) | Shell interaction, credentials, uploaded files, decoy SCADA documents |
-| | **Conpot** (ICS/SCADA) | Modbus / S7-comm style PLC emulation |
-| | **Dionaea** (SMB, MSSQL, MySQL, MQTT, SIP, PPTP, RPC) | Malware capture |
-| Network | **Zeek** (`zeek_detect.zeek`) | One IDS sensor per Docker bridge, notices in `logs_and_reports/zeek/<bridge>/` |
-| Pipeline | **Filebeat** -> **Elasticsearch** -> **Kibana** | Normalised events (`honeypot` field = cowrie / conpot / dionaea / zeek / suricata) |
-| Analysis | `attacker_profiler.py` | Correlates events into `attacker-profiles` |
-| | `ml_analyzer.py` | Isolation Forest + K-Means -> `ml-analysis`, `ml-clusters`, `ml-runs` |
-| | `ioc_report.py`, `daily_report.py`, `session_replay.py` | IOC export, daily PDF, Cowrie session replay |
-| Alerting | `alert.py`, `ml_analyzer.py` | Real-time Telegram alerts and ML anomaly alerts with a cooldown |
-| Dashboard | `soc_dashboard.html` + `soc_proxy.py` | Read-only SOC view behind a localhost-only proxy |
+| Honeypots | Cowrie (`cowrie/`) | SSH on 2222 and Telnet on 2223, one Debian 12 identity with hostname `scada-gw01`, decoy filesystem in `cowrie/honeyfs/`, canary token support |
+| | Conpot (`conpot/`) | PLC emulation: Modbus, S7comm, EtherNet/IP, FTP, SNMP, BACnet, IPMI, TFTP |
+| | Dionaea (`dionaea/`) | Malware capture on SMB, RPC, MSSQL, MySQL, MQTT, SIP, PPTP |
+| Network | Zeek (`zeek_detect.zeek`, `start_zeek.sh`) | One sensor per Docker bridge, custom notice types, logs to `logs_and_reports/zeek/<bridge>/notice.log` |
+| | Suricata | Host sensor, `eve.json` is picked up by Filebeat |
+| Pipeline | Filebeat (`filebeat.yml.example`) | Reads the Cowrie volume, Conpot and Dionaea log folders, Zeek notices and Suricata `eve.json`, writes to Elasticsearch |
+| | Elasticsearch, Kibana | Storage and exploration, TLS with certificate verification on by default |
+| Analysis | `attacker_profiler.py` | Correlates events into the `attacker-profiles` index, hourly |
+| | `ml_analyzer.py` | Isolation Forest and K-Means over 19 features, every 6 hours |
+| | `ioc_report.py`, `daily_report.py`, `session_replay.py` | PDF IOC report, daily summary, Cowrie session replay |
+| Alerting | `alert.py`, `ml_analyzer.py` | Real-time Telegram alerts with P1-P4 severities, ML anomaly alerts with a per-IP cooldown |
+| Dashboard | `soc_dashboard.html`, `soc_proxy.py` | Single-page SOC view behind a localhost-only read-only proxy |
 
-## Repository layout
+## Repository structure
 
 ```
 .
-├── alert.py                     # real-time Cowrie alerts
-├── attacker_profiler.py         # event correlation -> attacker-profiles
-├── ml_analyzer.py               # Isolation Forest + K-Means
-├── credential_rotation.py       # regenerates the fake credentials in the decoy files
-├── start_zeek.sh                # start/stop/status Zeek on Docker bridges
-├── filebeat.yml.example         # Filebeat config template (copy to /etc/filebeat/filebeat.yml)
-├── harden_egress.sh             # DOCKER-USER egress firewall
-├── setup_autostart.sh           # systemd services/timers + canary hand-off
-├── soc_proxy.py                 # localhost read-only Elasticsearch proxy
-├── soc_dashboard.html
-├── zeek_detect.zeek
-├── cowrie/                      # Cowrie + Debian 12 identity + docker build
-│   ├── etc/cowrie.cfg           # one identity: Debian 12, hostname scada-gw01
-│   ├── honeyfs/                 # fake /etc, /proc and SCADA decoy files
-│   ├── canary_assets.example/   # template only; the real canary_assets/ is git-ignored
-│   └── docker/                  # Dockerfile + compose + txtcmds setup
-├── conpot/                      # Conpot template + compose
-├── dionaea/                     # Dionaea Dockerfile + compose
-├── RUNBOOK.md                   # step-by-step setup guide
-├── PRE_DEPLOY_CHECKLIST.md      # VM acceptance tests before exposing the lab
-└── SECURITY_AUDIT.md            # findings, fixes and remaining risks
+鈹溾攢鈹€ alert.py                     # real-time alert engine, Telegram
+鈹溾攢鈹€ attacker_profiler.py         # event correlation -> attacker-profiles
+鈹溾攢鈹€ ml_analyzer.py               # Isolation Forest + K-Means -> ml-* indices
+鈹溾攢鈹€ daily_report.py              # daily Telegram summary
+鈹溾攢鈹€ ioc_report.py                # PDF IOC report with AbuseIPDB / VirusTotal enrichment
+鈹溾攢鈹€ session_replay.py            # replay a Cowrie session from the JSON log
+鈹溾攢鈹€ uploader.py                  # Dionaea -> Triage auto-uploader (always on)
+鈹溾攢鈹€ credential_rotation.py       # regenerates the decoy credentials weekly
+鈹溾攢鈹€ update_network.py            # optional helper for a VM whose IP changes
+鈹溾攢鈹€ soc_proxy.py                 # localhost read-only Elasticsearch proxy
+鈹溾攢鈹€ soc_dashboard.html           # dashboard page served by the proxy
+鈹溾攢鈹€ zeek_detect.zeek             # custom Zeek notice script
+鈹溾攢鈹€ start_zeek.sh                # start/stop/restart/status Zeek on the Docker bridges
+鈹溾攢鈹€ harden_egress.sh             # DOCKER-USER egress firewall for the containers
+鈹溾攢鈹€ setup_autostart.sh           # systemd services and timers, canary hand-off
+鈹溾攢鈹€ filebeat.yml.example         # Filebeat configuration template
+鈹溾攢鈹€ requirements.txt             # host-side Python dependencies
+鈹溾攢鈹€ .env.example                 # configuration template, no secrets
+鈹溾攢鈹€ cowrie/                      # Cowrie source + Debian 12 identity + docker build
+鈹�   鈹溾攢鈹€ etc/cowrie.cfg
+鈹�   鈹溾攢鈹€ honeyfs/                 # fake /etc, /proc and SCADA decoy files
+鈹�   鈹溾攢鈹€ canary_assets.example/   # template only, the real folder is git-ignored
+鈹�   鈹斺攢鈹€ docker/                  # Dockerfile, compose file, fake filesystem setup
+鈹溾攢鈹€ conpot/                      # Conpot source, custom template, compose file
+鈹溾攢鈹€ dionaea/                     # Dionaea source, Dockerfile, compose file
+鈹溾攢鈹€ docs/                        # screenshots referenced below (create the folder)
+鈹溾攢鈹€ RUNBOOK.md                   # step-by-step setup guide
+鈹溾攢鈹€ PRE_DEPLOY_CHECKLIST.md      # VM acceptance tests before exposing the lab
+鈹斺攢鈹€ SECURITY_AUDIT.md            # findings, fixes and remaining risks
 ```
 
-## Quick start
+## Requirements
 
-Full guide: [`RUNBOOK.md`](RUNBOOK.md). Tests to run in the VM: [`PRE_DEPLOY_CHECKLIST.md`](PRE_DEPLOY_CHECKLIST.md). Findings and remaining risks: [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
+- A VM with Docker and Docker Compose. Give it its own network; do not run it on a machine you care about.
+- Python 3.9 or newer on the host for the analysis scripts.
+- Elasticsearch and Kibana, reachable over TLS.
+- Filebeat and Zeek on the host.
+- Optional: a Telegram bot, an AbuseIPDB key, a Triage (tria.ge) key, a VirusTotal key.
+
+## Setup
+
+1. Clone and install the host dependencies:
 
 ```bash
 git clone <repo-url> honeypot && cd honeypot
-python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
-cp .env.example .env && chmod 600 .env     # fill in your own values
+python3 -m venv venv
+./venv/bin/pip install -r requirements.txt
 ```
 
-Before building Cowrie, create your own canary token at <https://canarytokens.org> and save it:
+2. Create the configuration file. Secrets are never stored in the repository; they come from `.env`, which is git-ignored, and `.env.example` is the template:
+
+```bash
+cp .env.example .env
+chmod 600 .env
+# fill in TELEGRAM_BOT_TOKEN, ABUSEIPDB_API_KEY, TRIAGE_API_KEY,
+# ELASTIC_PASSWORD, CANARY_TOKEN_URL and the paths for your machine
+```
+
+`.env` holds `KEY=value` lines only, with no `export` and no trailing comments, because systemd reads it as an `EnvironmentFile`.
+
+3. Create a canary token at <https://canarytokens.org> and save the URL. `setup_autostart.sh` copies `CANARY_TOKEN_URL` into `cowrie/canary_assets/canary_url.txt`, which is git-ignored, before the image is built:
 
 ```bash
 mkdir -p cowrie/canary_assets
-printf '%s\n' 'https://<your-token>.canarytokens.com/...' > cowrie/canary_assets/canary_url.txt
+printf '%s\n' 'https://<your-token>.canarytokens.org/...' > cowrie/canary_assets/canary_url.txt
 ```
 
-`setup_autostart.sh` also copies `CANARY_TOKEN_URL` from `.env` into that file, so the URL never has to be in the repository. Optional `.docx` / `.ps1` tokens are described in `cowrie/canary_assets.example/README.md`.
-
-Build and start:
+4. Build and start the three honeypots:
 
 ```bash
 docker build -t dionaea_local ./dionaea
@@ -82,46 +154,145 @@ docker compose -f conpot/docker-compose.yml up -d --build
 docker compose -f dionaea/docker-compose.yml up -d
 ```
 
-Then install the pipeline:
+5. Start Zeek on the bridges and install Filebeat:
 
 ```bash
+bash start_zeek.sh start
 sudo cp filebeat.yml.example /etc/filebeat/filebeat.yml   # edit paths and settings
 sudo filebeat test config -c /etc/filebeat/filebeat.yml
-bash start_zeek.sh status
-bash setup_autostart.sh     # systemd services/timers, egress firewall, Zeek unit
 ```
 
-`filebeat.yml.example` reads Cowrie from the `docker_cowrie-var` volume, Conpot and Dionaea from their bind-mounted log folders, and Zeek from `logs_and_reports/zeek/*/notice.log`.
+6. Install the services, timers and the egress firewall:
 
-## ML analyzer
+```bash
+bash setup_autostart.sh
+```
 
-`ml_analyzer.py` reads `attacker-profiles` and builds 19 behaviour features per attacker (volume, threat and abuse scores, number of attack types / services / honeypots touched, commands and credentials tried, Tor usage, campaign length, event rate, attack-type flags, ...). Then it:
+The script creates `soc-proxy.service`, `honeypot-alert.service` (runs as root, see limitations), `honeypot-uploader.service`, `honeypot-stack.service`, `honeypot-zeek.service` and `honeypot-egress.service`, plus the timers listed below.
 
-1. scales the data and fits an **Isolation Forest** (`ML_N_ESTIMATORS`, `ML_CONTAMINATION`), turning raw scores into 0-100;
-2. fits **K-Means** (`ML_N_CLUSTERS`) and labels each cluster (malware droppers, ICS/SCADA-focused, brute-force campaigns, scanners, ...);
-3. writes anomalies to `ml-analysis`, cluster summaries to `ml-clusters` and run health to `ml-runs`;
-4. optionally sends Telegram alerts with a per-IP cooldown;
-5. deletes old ML documents (`ML_RETENTION_DAYS`).
+7. Apply the egress firewall on its own if you need to re-run it:
 
-It runs from the `honeypot-ml` timer every 6 hours (see `setup_autostart.sh`). If there are fewer than `ML_MIN_SAMPLES` profiles it records a `skipped` run instead of failing. All settings are in `.env.example`.
+```bash
+sudo bash harden_egress.sh apply     # or: status | remove
+DRY_RUN=1 bash harden_egress.sh apply    # print the rules without applying them
+```
 
-## Security notes
+8. Open the dashboard through an SSH tunnel, because the proxy only listens on localhost:
 
-- `soc_proxy.py` binds to `127.0.0.1`, serves only the dashboard, forwards only read-only `_search` calls (use a read-only ES user) and checks Host / Origin / Content-Type. Reach it through an SSH tunnel.
-- TLS verification to Elasticsearch is ON by default. Use `ES_CA_CERT` for a self-signed CA. `ES_VERIFY_SSL=false` is for an isolated lab only.
-- `harden_egress.sh` limits what the honeypot containers may connect to (no LAN, no mail, no outbound UDP, rate-limited). Run it.
-- Cowrie mounts its identity files read-only. Cowrie, Conpot and Dionaea run with `no-new-privileges`, dropped capabilities, PID / memory limits and rotating logs.
-- Data shown in the dashboard comes from attackers, so treat it as untrusted input.
-- Run the honeypots in an isolated network or VM. Never on a production network.
-- Attacker data, logs, binaries, `.env`, `filebeat.yml` and real canary assets are excluded by `.gitignore`.
+```bash
+ssh -L 8080:127.0.0.1:8080 <user>@<vm>
+# then browse to http://127.0.0.1:8080
+```
 
-## What was tested / known limitations
+The full walkthrough, including Elasticsearch users and the acceptance tests, is in `RUNBOOK.md` and `PRE_DEPLOY_CHECKLIST.md`.
 
-**Tested:** Python syntax and imports, `ml_analyzer.analyze_profiles()` on synthetic profiles (scores, clusters, document schema), YAML parsing of `filebeat.yml.example`, and `bash -n` on all shell scripts. The fixes in `soc_proxy.py`, `alert.py` and `uploader.py` were tested as described in `SECURITY_AUDIT.md`.
+## Configuration
 
-**Not tested yet** (no Docker / Elasticsearch / Zeek in the development environment): the Cowrie image build, `honeyfs` bind mounts, `cap_drop`, the `harden_egress.sh` iptables rules (only `DRY_RUN`), Filebeat end to end, and Zeek capture on real bridges. Run `PRE_DEPLOY_CHECKLIST.md` in the VM before exposing the lab.
+All runtime settings live in `.env`. `.env.example` documents every variable; the ones that matter most:
 
-Dionaea still uses an Ubuntu 18.04 base image and Conpot runs on Python 3.8; both are end-of-life. They were not upgraded because they could not be built and tested. Treat them as untrusted code, keep them behind the egress firewall and plan an upgrade.
+| Variable | Used by | Meaning |
+|---|---|---|
+| `PROJECT_ROOT` | all host scripts | Absolute path of the project, also used by Filebeat |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | `alert.py`, `daily_report.py`, `ml_analyzer.py`, `credential_rotation.py` | Alert delivery |
+| `ABUSEIPDB_API_KEY`, `TRIAGE_API_KEY`, `VIRUSTOTAL_API_KEY` | `attacker_profiler.py`, `ioc_report.py`, `uploader.py` | Threat intel and sandbox submission |
+| `ELASTIC_HOST`, `ELASTIC_USER`, `ELASTIC_PASSWORD`, `ES_VERIFY_SSL`, `ES_CA_CERT` | all analysis scripts, `soc_proxy.py` | Elasticsearch connection; TLS verification is on by default |
+| `SOC_PROXY_BIND`, `SOC_PROXY_PORT`, `SOC_PROXY_ES_USER`, `SOC_PROXY_ES_PASSWORD` | `soc_proxy.py` | Dashboard proxy, bound to 127.0.0.1, optionally a read-only ES user |
+| `HONEYPOT_IP`, `HONEYPOT_NAME` | `attacker_profiler.py`, `ioc_report.py` | Identity shown in reports |
+| `EXCLUDED_IPS`, `EXCLUDED_CIDRS` | `alert.py` | Networks that never raise an alert; `192.168.x` is deliberately not excluded |
+| `BRUTE_FORCE_MIN`, `SCADA_ATTACK_MIN`, `LOOP_INTERVAL` | `alert.py` | Detection thresholds |
+| `ML_CONTAMINATION`, `ML_N_ESTIMATORS`, `ML_N_CLUSTERS`, `ML_MIN_SAMPLES`, `ML_ALERT_THRESHOLD`, `ML_LOOKBACK_DAYS` | `ml_analyzer.py` | Model settings |
+| `UPLOAD_MAX_MB` | `uploader.py` | Largest sample accepted for Triage submission |
+| `CANARY_TOKEN_URL`, `CANARY_TOKEN_EMAIL` | `credential_rotation.py`, `setup_autostart.sh` | Canary tokens embedded in the decoy files |
+
+## Automation
+
+`setup_autostart.sh` installs these units:
+
+| Unit | Schedule | Job |
+|---|---|---|
+| `soc-proxy.service` | always on | Serves the dashboard on 127.0.0.1 |
+| `honeypot-alert.service` | always on | Tails the honeypot logs, sends Telegram alerts |
+| `honeypot-uploader.service` | always on | Watches `binaries/dionaea`, submits new samples to Triage |
+| `honeypot-stack.service` | at boot | Brings up the three compose stacks |
+| `honeypot-zeek.service` | at boot | Starts one Zeek sensor per Docker bridge |
+| `honeypot-egress.service` | at boot, before the stack | Applies the egress firewall |
+| `honeypot-profiler.timer` | hourly | `attacker_profiler.py` |
+| `honeypot-ml.timer` | every 6 hours | `ml_analyzer.py` |
+| `honeypot-daily.timer` | 08:00 | `daily_report.py` |
+| `honeypot-ioc.timer` | 08:30 | `ioc_report.py` |
+| `honeypot-credrot.timer` | 03:00 | `credential_rotation.py` |
+
+## Detection content
+
+`zeek_detect.zeek` defines six notice types: `PortScan`, `PingSweep`, `SSHBruteForce`, `SSHLoginSuccess`, `HoneypotAccess` and `MalwareDownload`. It maps each honeypot port to a service name, so a notice reads `HONEYPOT ACCESS | Service: FTP Server (Conpot)` instead of a bare port number. Notices are written per bridge to `logs_and_reports/zeek/<bridge>/notice.log` and are read by both `attacker_profiler.py` and Filebeat.
+
+`start_zeek.sh` starts one Zeek process per `br-*` bridge, keeps pidfiles in `logs_and_reports/zeek-run/`, and accepts `start`, `stop`, `restart` and `status`. Set `ZEEK_IFACES` to limit capture to the honeypot bridges on a host that runs other containers.
+
+Suricata runs on the host and writes `eve.json`, which Filebeat reads. The custom rule used in the lab is referenced in the documentation but the `.rules` file is not shipped yet (see roadmap).
+
+## Analysis layer
+
+**`attacker_profiler.py`** runs hourly and builds one document per source IP in `attacker-profiles`: event counts, attack types, services hit, honeypots hit, commands, credentials tried, first and last seen, country, AbuseIPDB score and reports, Tor flag, and a weighted threat score. Test-machine addresses can be listed in `KNOWN_TESTERS` so their traffic is labelled rather than scored as an intrusion.
+
+**`ml_analyzer.py`** reads those profiles and builds 19 features per attacker:
+
+`total_events_log`, `threat_score`, `abuse_score`, `reports_log`, `attack_types`, `services`, `commands`, `credentials`, `honeypots`, `is_tor`, `lifetime_hours_log`, `events_per_hour_log`, `malware_upload`, `ssh_login_success`, `scada_access`, `ssh_brute_force`, `port_scan`, `commands_per_event`, `creds_per_event`.
+
+It scales the matrix, fits an Isolation Forest (contamination and estimator count from `.env`), converts the score to 0-100, fits K-Means over the same matrix, scores the clustering with silhouette, and labels each cluster (scanners, brute-force campaigns, ICS/SCADA-focused activity, malware droppers). Every anomaly carries a written reason. Results go to `ml-analysis`, `ml-clusters` and `ml-runs`; Telegram alerts respect a per-IP cooldown; old documents are pruned after `ML_RETENTION_DAYS`. Below `ML_MIN_SAMPLES` profiles the run is recorded as skipped instead of failing.
+
+**`ioc_report.py`** produces a PDF IOC report over `REPORT_DAYS` (7 by default): event summary, MITRE ATT&CK mapping for commands and alerts, top passwords, attacker table, and AbuseIPDB plus optional VirusTotal enrichment.
+
+**`daily_report.py`** sends a 24-hour Telegram summary: events per honeypot, authentication statistics, top external source IPs (private ranges excluded) and top passwords attempted.
+
+**`alert.py`** tails the honeypot logs, scores each event P1 to P4, escapes every attacker-controlled value before it goes into a Telegram message, and falls back to plain text when Telegram rejects the HTML.
+
+**`uploader.py`** watches `binaries/dionaea` with watchdog. Dionaea names files by MD5 with no extension, so extension-less files are accepted. It keeps a submitted-hash file to avoid duplicate submissions, enforces `UPLOAD_MAX_MB`, and logs the Triage sample ID and report URL.
+
+**`session_replay.py`** replays a Cowrie session from the JSON log, either in real time or instantly, and can export it to text.
+
+**`update_network.py`** is an optional helper for a VM whose address changes: it detects the new IP and updates `.env`, the firewall rules and the Zeek bridges, then restarts the affected services. Run it from cron every 5 minutes only if you need it.
+
+## Dashboard
+
+`soc_proxy.py` serves `soc_dashboard.html` at `/` and forwards `POST /api/<index>/_search` to Elasticsearch. It only accepts the four index patterns it needs (`filebeat*`, `attacker-profiles*`, `ml-analysis*`, `ml-anomalies*`), checks the `Host`, `Origin` and `Content-Type` headers, caps the request body at 256 KB, and binds to `127.0.0.1`. Point it at a read-only Elasticsearch user with `SOC_PROXY_ES_USER` and reach it over an SSH tunnel.
+
+The page shows event totals per honeypot, Zeek alerts, attacker profiles, ML anomalies with score and reason, top attackers by threat score, top credentials tried, attacker commands and a live alert feed. Data in it comes from attackers, so the page treats every field as untrusted text.
+
+## Security review
+
+`SECURITY_AUDIT.md` records a review of the code written for this project: fifteen findings, all fixed, with the tests used for each. Two are worth naming here.
+
+1. **The dashboard proxy served the whole project folder.** `GET /.env` returned every secret in it: Telegram token, Elasticsearch password and API keys. It now serves `soc_dashboard.html` and nothing else.
+2. **The alert filter excluded every address starting with `172.`.** Public scanners in `172.104.0.0/16` and similar ranges never raised an alert. The filter now uses `ipaddress` with an editable CIDR list in `.env`, and a test machine on `192.168.x` still alerts.
+
+The same review covers TLS verification defaults, Telegram HTML injection, the uploader missing extension-less samples, duplicate alert processes, container privileges and resource limits, and what was tested versus what was not.
+
+## Screenshots
+
+| File | What it shows |
+|---|---|
+| `docs/screenshot-1-dashboard.png` | Dashboard overview: event totals per honeypot, Zeek alerts, attacker profiles and the ML anomaly panel |
+| `docs/screenshot-2-breakdown.png` | Attack-type, MITRE technique and honeypot activity breakdown with the total event and profile counts |
+| `docs/screenshot-3-zeek-notices.png` | Zeek `notice.log` with the custom notices firing: brute force, honeypot breach, Conpot FTP access |
+| `docs/screenshot-4-triage.png` | `uploader.py` skipping an EICAR file, detecting a new sample and receiving the Triage report link |
+
+## Scope and limitations
+
+- This is an isolated lab on hardware I control. Most of the traffic in it is my own testing from a machine inside the network; there was no real targeted intrusion.
+- The MITRE ATT&CK techniques shown in reports are derived from my own commands against my own honeypots, not from an external actor.
+- The sample submitted to the Triage sandbox was a test file, not live malware.
+- The `Ethertype unknown` and similar Suricata events are Docker bridge noise, not attacks. They are useful for tuning, not for reporting.
+- Dionaea runs on an Ubuntu 18.04 base and Conpot on Python 3.8. Both are end of life. They were kept because they still capture samples, and they are treated as untrusted code: dropped capabilities, resource limits, no management access, egress firewall.
+- `alert.py` runs as root because it reads the Cowrie log from `/var/lib/docker/volumes/`. Bind-mounting that log into the project and running the service as a normal user is the better fix and is listed in `PRE_DEPLOY_CHECKLIST.md`.
+- The decoy credentials in `cowrie/honeyfs/` are bait. Never reuse them anywhere real.
+- Elasticsearch TLS verification is on by default. `ES_VERIFY_SSL=false` is for an isolated lab only.
+
+## Roadmap
+
+- Commit the Suricata rules file so the custom rule the lab relies on ships with the repository.
+- Upgrade the Dionaea and Conpot base images off their end-of-life bases.
+- Move `alert.py` off root by bind-mounting the Cowrie log inside the project.
+- Add a sample-file quarantine folder with a size and type policy for the Triage uploader.
 
 ## Third-party software
 
