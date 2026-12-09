@@ -78,35 +78,35 @@ Everything an attacker sees is fake. Hostnames, IP addresses, users, passwords, 
 
 ```
 .
-鈹溾攢鈹€ alert.py                     # real-time alert engine, Telegram
-鈹溾攢鈹€ attacker_profiler.py         # event correlation -> attacker-profiles
-鈹溾攢鈹€ ml_analyzer.py               # Isolation Forest + K-Means -> ml-* indices
-鈹溾攢鈹€ daily_report.py              # daily Telegram summary
-鈹溾攢鈹€ ioc_report.py                # PDF IOC report with AbuseIPDB / VirusTotal enrichment
-鈹溾攢鈹€ session_replay.py            # replay a Cowrie session from the JSON log
-鈹溾攢鈹€ uploader.py                  # Dionaea -> Triage auto-uploader (always on)
-鈹溾攢鈹€ credential_rotation.py       # regenerates the decoy credentials weekly
-鈹溾攢鈹€ update_network.py            # optional helper for a VM whose IP changes
-鈹溾攢鈹€ soc_proxy.py                 # localhost read-only Elasticsearch proxy
-鈹溾攢鈹€ soc_dashboard.html           # dashboard page served by the proxy
-鈹溾攢鈹€ zeek_detect.zeek             # custom Zeek notice script
-鈹溾攢鈹€ start_zeek.sh                # start/stop/restart/status Zeek on the Docker bridges
-鈹溾攢鈹€ harden_egress.sh             # DOCKER-USER egress firewall for the containers
-鈹溾攢鈹€ setup_autostart.sh           # systemd services and timers, canary hand-off
-鈹溾攢鈹€ filebeat.yml.example         # Filebeat configuration template
-鈹溾攢鈹€ requirements.txt             # host-side Python dependencies
-鈹溾攢鈹€ .env.example                 # configuration template, no secrets
-鈹溾攢鈹€ cowrie/                      # Cowrie source + Debian 12 identity + docker build
-鈹�   鈹溾攢鈹€ etc/cowrie.cfg
-鈹�   鈹溾攢鈹€ honeyfs/                 # fake /etc, /proc and SCADA decoy files
-鈹�   鈹溾攢鈹€ canary_assets.example/   # template only, the real folder is git-ignored
-鈹�   鈹斺攢鈹€ docker/                  # Dockerfile, compose file, fake filesystem setup
-鈹溾攢鈹€ conpot/                      # Conpot source, custom template, compose file
-鈹溾攢鈹€ dionaea/                     # Dionaea source, Dockerfile, compose file
-鈹溾攢鈹€ docs/                        # screenshots referenced below (create the folder)
-鈹溾攢鈹€ RUNBOOK.md                   # step-by-step setup guide
-鈹溾攢鈹€ PRE_DEPLOY_CHECKLIST.md      # VM acceptance tests before exposing the lab
-鈹斺攢鈹€ SECURITY_AUDIT.md            # findings, fixes and remaining risks
+|-- alert.py                     # real-time alert engine, Telegram
+|-- attacker_profiler.py         # event correlation -> attacker-profiles
+|-- ml_analyzer.py               # Isolation Forest + K-Means -> ml-* indices
+|-- daily_report.py              # daily Telegram summary
+|-- ioc_report.py                # PDF IOC report with AbuseIPDB / VirusTotal enrichment
+|-- session_replay.py            # replay a Cowrie session from the JSON log
+|-- uploader.py                  # Dionaea -> Triage auto-uploader (always on)
+|-- credential_rotation.py       # regenerates the decoy credentials weekly
+|-- update_network.py            # optional helper for a VM whose IP changes
+|-- soc_proxy.py                 # localhost read-only Elasticsearch proxy
+|-- soc_dashboard.html           # dashboard page served by the proxy
+|-- zeek_detect.zeek             # custom Zeek notice script
+|-- start_zeek.sh                # start/stop/restart/status Zeek on the Docker bridges
+|-- harden_egress.sh             # DOCKER-USER egress firewall for the containers
+|-- setup_autostart.sh           # systemd services and timers, canary hand-off
+|-- filebeat.yml.example         # Filebeat configuration template
+|-- requirements.txt             # host-side Python dependencies
+|-- .env.example                 # configuration template, no secrets
+|-- cowrie/                      # Cowrie source + Debian 12 identity + docker build
+|   |-- etc/cowrie.cfg
+|   |-- honeyfs/                 # fake /etc, /proc and SCADA decoy files
+|   |-- canary_assets.example/   # template only, the real folder is git-ignored
+|   `-- docker/                  # Dockerfile, compose file, fake filesystem setup
+|-- conpot/                      # Conpot source, custom template, compose file
+|-- dionaea/                     # Dionaea source, Dockerfile, compose file
+|-- docs/                        # screenshots referenced below (create the folder)
+|-- RUNBOOK.md                   # step-by-step setup guide
+|-- PRE_DEPLOY_CHECKLIST.md      # VM acceptance tests before exposing the lab
+`-- SECURITY_AUDIT.md            # findings, fixes and remaining risks
 ```
 
 ## Requirements
