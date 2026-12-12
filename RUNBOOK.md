@@ -103,7 +103,7 @@ docker compose -f dionaea/docker-compose.yml up -d
 bash setup_autostart.sh
 ```
 
-This copies `CANARY_TOKEN_URL` to `cowrie/canary_assets/canary_url.txt` and creates the `soc-proxy`, `honeypot-alert` and `honeypot-uploader` services, timers for the profiler / ML / reports / credential rotation, `honeypot-stack` for compose, `honeypot-egress` for the firewall and `honeypot-zeek` for Zeek. Check the state:
+This copies `CANARY_TOKEN_URL` to `cowrie/canary_assets/canary_url.txt` and creates the `soc-proxy`, `honeypot-alert`, `honeypot-uploader` and `honeypot-profiler` services, timers for ML / reports / credential rotation, `honeypot-stack` for compose, `honeypot-egress` for the firewall and `honeypot-zeek` for Zeek. Check the state:
 
 ```bash
 systemctl status honeypot-zeek honeypot-stack honeypot-egress --no-pager
@@ -115,6 +115,12 @@ systemctl list-timers 'honeypot-*'
 ```bash
 DRY_RUN=1 bash harden_egress.sh apply     # review the rules first
 sudo bash harden_egress.sh apply          # or let setup_autostart.sh run it
+```
+
+Rule 2 only lets containers reach the real Docker bridge subnets, which the script reads with `docker network inspect`. If Docker is not running yet, or you use bridge subnets it cannot see, pass them explicitly:
+
+```bash
+DOCKER_SUBNETS="172.17.0.0/16 172.18.0.0/16" sudo bash harden_egress.sh apply
 ```
 
 Test from any container on the default bridge:

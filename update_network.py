@@ -225,22 +225,31 @@ def update_old_honeypot_ips(old_ip):
     update_env_var("OLD_HONEYPOT_IPS", ",".join(sorted(ips)))
     log.info(f"Added {old_ip} to OLD_HONEYPOT_IPS in .env")
 
-def _unit_active(unit):
-    r = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True)
-    return r.returncode == 0
+def _unit_installed(unit):
+    """True when systemd knows the unit.
+
+    `systemctl is-enabled` is not a reliable test: timer-driven oneshot units
+    are not "enabled", so the old check fell through to pkill + Popen and left
+    an unsupervised second copy running next to the unit systemd manages."""
+    return subprocess.run(["systemctl", "cat", unit], capture_output=True).returncode == 0
 
 def restart_services():
     """Reload .env in alert.py / attacker_profiler.py.
 
-    When the systemd units from setup_autostart.sh exist, restart THEM. The old
-    code pkill'ed the process and spawned a second copy outside systemd, so
-    systemd's Restart=always then started a duplicate (double alerts)."""
+    When the systemd units from setup_autostart.sh exist, restart THEM, whether
+    they are long-running services or fired by a timer. The old code pkill'ed
+    the process and spawned a second copy outside systemd, so systemd's
+    Restart=always then started a duplicate (double alerts)."""
     units = {"alert.py": "honeypot-alert.service",
              "attacker_profiler.py": "honeypot-profiler.service"}
     for script, unit in units.items():
-        if _unit_active(unit):
-            subprocess.run(["sudo", "-n", "systemctl", "restart", unit], capture_output=True)
-            log.info(f"Restarted {unit}")
+        if _unit_installed(unit):
+            r = subprocess.run(["sudo", "-n", "systemctl", "restart", unit],
+                               capture_output=True, text=True)
+            if r.returncode == 0:
+                log.info(f"Restarted {unit}")
+            else:
+                log.error(f"Could not restart {unit}: {r.stderr.strip()[:200]}")
             continue
         # Fallback for manual (non-systemd) runs.
         script_path = os.path.join(PROJECT_ROOT, script)

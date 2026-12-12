@@ -113,9 +113,9 @@ EOF
 svc soc-proxy soc_proxy.py "SOC Proxy (localhost only)"
 svc honeypot-alert alert.py "Honeypot real-time alerts" root   # root because COWRIE_LOG_PATH is inside /var/lib/docker
 svc honeypot-uploader uploader.py "Dionaea -> Triage uploader (always-on watcher)"
+svc honeypot-profiler attacker_profiler.py "Attacker profiler (always on)"   # loops for ever: a service, not a timer
 
 # ================= Periodic scripts (adjust the schedules as you like) =================
-timer honeypot-profiler    attacker_profiler.py   "hourly"              "Attacker profiler"
 timer honeypot-ml          ml_analyzer.py         "*-*-* 00/6:30:00"    "ML analyzer (every 6h)"
 timer honeypot-daily       daily_report.py        "*-*-* 08:00:00"      "Daily report"
 timer honeypot-ioc         ioc_report.py          "*-*-* 08:30:00"      "IOC report"
@@ -221,6 +221,14 @@ for s in elasticsearch kibana filebeat; do
 done
 
 # ================= Enable =================
+# Older installs fired the profiler from an hourly timer that killed it
+# mid-cycle; it is a long-running service now.
+if [ -f "$UNITS/honeypot-profiler.timer" ]; then
+  sudo systemctl disable --now honeypot-profiler.timer >/dev/null 2>&1 || true
+  sudo rm -f "$UNITS/honeypot-profiler.timer"
+  echo "Removed the old honeypot-profiler.timer (the profiler is a service now)"
+fi
+
 sudo systemctl daemon-reload
 # Start the firewall before the stack so containers never get out unrestricted.
 if [ -f "$PROJ/harden_egress.sh" ]; then

@@ -698,7 +698,7 @@ async function loadStats() {
   document.getElementById('s-cowrie').textContent  = fmt(counts.cowrie);
   document.getElementById('s-conpot').textContent  = fmt(counts.conpot);
   document.getElementById('s-dionaea').textContent = fmt(counts.dionaea);
-  document.getElementById('s-zeek').textContent    = fmt((counts.zeek_notice||0) + (counts.zeek||0));
+  document.getElementById('s-zeek').textContent    = fmt(counts.zeek);
   document.getElementById('f-total').textContent   = fmt(total);
 
   // 7-day breakdown for the activity bars
@@ -716,7 +716,7 @@ async function loadStats() {
     { id:'cowrie',  key:'cowrie',         color:'var(--accent)' },
     { id:'dionaea', key:'dionaea',        color:'var(--orange)' },
     { id:'conpot',  key:'conpot',         color:'var(--green)' },
-    { id:'zeek',    key:'zeek_notice',    color:'var(--purple)' },
+    { id:'zeek',    key:'zeek',           color:'var(--purple)' },
     { id:'triage',  key:'triage_uploader', color:'var(--yellow)' },
   ];
   hpData.forEach(h => {
@@ -929,7 +929,7 @@ async function loadAlerts() {
     query: {
       bool: {
         should: [
-          { term: { honeypot: 'zeek_notice' } },
+          { term: { honeypot: 'zeek' } },
           { match: { message: 'HoneypotDetect' } }
         ]
       }

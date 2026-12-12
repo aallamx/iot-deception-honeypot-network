@@ -19,6 +19,7 @@ SOC/Threat-Intel deliverable:
 
 import os
 import sys
+import ipaddress
 import requests
 import datetime
 import warnings
@@ -73,9 +74,6 @@ os.makedirs(REPORT_DIR, exist_ok=True)
 es = Elasticsearch(ES_HOST, basic_auth=(ES_USER, ES_PASS), verify_certs=ES_VERIFY_SSL,
                    ca_certs=(os.getenv("ES_CA_CERT") or None) if ES_VERIFY_SSL else None)
 
-# Private IP prefixes — excluded from IOC lists entirely
-PRIVATE_PREFIXES = ("10.", "172.", "192.168.", "127.", "0.", "169.254.")
-
 # ==============================================================================
 # THREAT INTELLIGENCE
 # ==============================================================================
@@ -96,10 +94,19 @@ COUNTRY_MAP = {
 }
 
 def is_private_ip(ip):
-    """Returns True if IP is private/local/internal — excluded from IOCs."""
+    """Returns True if IP is private/local/internal — excluded from IOCs.
+
+    Uses ipaddress, the same test as alert.py's is_excluded_ip. The old string
+    prefixes treated all of 172.0.0.0/8 as private, so public scanners such as
+    172.104.x and 172.236.x were dropped from the IOC table, the top-attacker
+    list and the AbuseIPDB enrichment."""
     if not ip or ip in ("Unknown", "N/A", ""):
         return True
-    return any(ip.startswith(p) for p in PRIVATE_PREFIXES)
+    try:
+        addr = ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return True
+    return not addr.is_global
 
 def get_abuseipdb(ip):
     if is_private_ip(ip) or not ABUSEIPDB_KEY:
@@ -301,7 +308,7 @@ def es_zeek_notices(size=30):
         result = es.search(index="filebeat-*", body={
             "size": size,
             "_source": ["message", "@timestamp"],
-            "query": with_date({"match": {"honeypot": "zeek_notice"}}),
+            "query": with_date({"match": {"honeypot": "zeek"}}),
             "sort": [{"@timestamp": {"order": "desc"}}]
         })
         notices = []
@@ -373,9 +380,11 @@ def collect_stats():
     s["conpot_events"]   = es_count(with_date({"match": {"honeypot": "conpot"}}))
     s["dionaea_events"]  = es_count(with_date({"match": {"honeypot": "dionaea"}}))
     s["zeek_events"]     = es_count(with_date({"match": {"honeypot": "zeek"}}))
-    s["zeek_notices"]    = es_count(with_date({"match": {"honeypot": "zeek_notice"}}))
+    # Every Zeek document Filebeat ships comes from notice.log, so the notice
+    # count and the event count are the same figure with the shipped input.
+    s["zeek_notices"]    = es_count(with_date({"match": {"honeypot": "zeek"}}))
     s["suricata_alerts"] = es_count(with_date_and([
-        {"match": {"honeypot": "suricata_ids"}},
+        {"match": {"honeypot": "suricata"}},
         {"match": {"event_type": "alert"}}
     ]))
 
@@ -454,7 +463,7 @@ def collect_stats():
         {"match": {"eventid": "cowrie.command.input"}}
     ]), size=15)
     s["top_alerts"]    = es_top_terms("alert.signature", query=with_date_and([
-        {"match": {"honeypot": "suricata_ids"}},
+        {"match": {"honeypot": "suricata"}},
         {"match": {"event_type": "alert"}}
     ]), size=10)
 

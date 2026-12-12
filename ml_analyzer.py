@@ -790,13 +790,25 @@ def build_run_doc(
 # ELASTICSEARCH READ / WRITE
 # ==============================================================================
 
+PIT_KEEP_ALIVE = "2m"
+
 def fetch_profiles() -> List[dict]:
+    # search_after needs a unique tiebreak. Elasticsearch 8 disables fielddata on
+    # _id, so the old {"_id": "asc"} tiebreak made the whole search fail with
+    # HTTP 400; the tiebreak is _shard_doc inside a point-in-time reader instead.
+    pit = es_json("POST", f"/{Config.ES_INDEX_PROFILES}/_pit?keep_alive={PIT_KEEP_ALIVE}", timeout=15)
+    pit_id = (pit or {}).get("id")
+    if not pit_id:
+        log.error("No point-in-time reader on %s: no profiles read", Config.ES_INDEX_PROFILES)
+        return []
+
     query: Dict[str, Any] = {
         "size": 500,
         "sort": [
             {"updated_at": {"order": "asc", "missing": "_first"}},
-            {"_id": "asc"},
+            {"_shard_doc": {"order": "asc"}},
         ],
+        "pit": {"id": pit_id, "keep_alive": PIT_KEEP_ALIVE},
         "query": {"match_all": {}},
     }
 
@@ -807,28 +819,31 @@ def fetch_profiles() -> List[dict]:
     profiles: List[dict] = []
     search_after: Optional[List[Any]] = None
 
-    while len(profiles) < Config.MAX_PROFILES:
-        if search_after:
-            query["search_after"] = search_after
+    try:
+        while len(profiles) < Config.MAX_PROFILES:
+            if search_after:
+                query["search_after"] = search_after
 
-        payload = es_json("POST", f"/{Config.ES_INDEX_PROFILES}/_search", json_body=query, timeout=30)
-        if payload is None:
-            break
-
-        hits = payload.get("hits", {}).get("hits", [])
-        if not hits:
-            break
-
-        for hit in hits:
-            source = hit.get("_source") or {}
-            if source.get("ip"):
-                profiles.append(source)
-            if len(profiles) >= Config.MAX_PROFILES:
+            payload = es_json("POST", "/_search", json_body=query, timeout=30)
+            if payload is None:
                 break
 
-        search_after = hits[-1].get("sort")
-        if not search_after or len(hits) < query["size"]:
-            break
+            hits = payload.get("hits", {}).get("hits", [])
+            if not hits:
+                break
+
+            for hit in hits:
+                source = hit.get("_source") or {}
+                if source.get("ip"):
+                    profiles.append(source)
+                if len(profiles) >= Config.MAX_PROFILES:
+                    break
+
+            search_after = hits[-1].get("sort")
+            if not search_after or len(hits) < query["size"]:
+                break
+    finally:
+        es_json("DELETE", "/_pit", json_body={"id": pit_id}, timeout=15)
 
     # De-duplicate by IP; the newest profile wins.
     by_ip: Dict[str, dict] = {}

@@ -212,11 +212,11 @@ All runtime settings live in `.env`. `.env.example` documents every variable; th
 |---|---|---|
 | `soc-proxy.service` | always on | Serves the dashboard on 127.0.0.1 |
 | `honeypot-alert.service` | always on | Tails the honeypot logs, sends Telegram alerts |
-| `honeypot-uploader.service` | always on | Watches `binaries/dionaea`, submits new samples to Triage |
+| `honeypot-uploader.service` | always on | Watches `dionaea/var/lib/dionaea/binaries`, submits new samples to Triage |
 | `honeypot-stack.service` | at boot | Brings up the three compose stacks |
 | `honeypot-zeek.service` | at boot | Starts one Zeek sensor per Docker bridge |
 | `honeypot-egress.service` | at boot, before the stack | Applies the egress firewall |
-| `honeypot-profiler.timer` | hourly | `attacker_profiler.py` |
+| `honeypot-profiler.service` | always on | `attacker_profiler.py` |
 | `honeypot-ml.timer` | every 6 hours | `ml_analyzer.py` |
 | `honeypot-daily.timer` | 08:00 | `daily_report.py` |
 | `honeypot-ioc.timer` | 08:30 | `ioc_report.py` |
@@ -232,7 +232,7 @@ Suricata runs on the host and writes `eve.json`, which Filebeat reads. The custo
 
 ## Analysis layer
 
-**`attacker_profiler.py`** runs hourly and builds one document per source IP in `attacker-profiles`: event counts, attack types, services hit, honeypots hit, commands, credentials tried, first and last seen, country, AbuseIPDB score and reports, Tor flag, and a weighted threat score. Test-machine addresses can be listed in `KNOWN_TESTERS` so their traffic is labelled rather than scored as an intrusion.
+**`attacker_profiler.py`** runs as a long-running service (one cycle a minute, `PROFILER_INTERVAL`) and builds one document per source IP in `attacker-profiles`: event counts, attack types, services hit, honeypots hit, commands, credentials tried, first and last seen, country, AbuseIPDB score and reports, Tor flag, and a weighted threat score. Test-machine addresses can be listed in `KNOWN_TESTERS` so their traffic is labelled rather than scored as an intrusion.
 
 **`ml_analyzer.py`** reads those profiles and builds 19 features per attacker:
 
@@ -246,7 +246,7 @@ It scales the matrix, fits an Isolation Forest (contamination and estimator coun
 
 **`alert.py`** tails the honeypot logs, scores each event P1 to P4, escapes every attacker-controlled value before it goes into a Telegram message, and falls back to plain text when Telegram rejects the HTML.
 
-**`uploader.py`** watches `binaries/dionaea` with watchdog. Dionaea names files by MD5 with no extension, so extension-less files are accepted. It keeps a submitted-hash file to avoid duplicate submissions, enforces `UPLOAD_MAX_MB`, and logs the Triage sample ID and report URL.
+**`uploader.py`** watches `dionaea/var/lib/dionaea/binaries` with watchdog. Dionaea names files by MD5 with no extension, so extension-less files are accepted. It keeps a submitted-hash file to avoid duplicate submissions, enforces `UPLOAD_MAX_MB`, and logs the Triage sample ID and report URL.
 
 **`session_replay.py`** replays a Cowrie session from the JSON log, either in real time or instantly, and can export it to text.
 

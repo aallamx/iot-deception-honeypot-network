@@ -31,7 +31,10 @@ if missing:
     print("[FATAL ERROR] Ensure your .env file is populated correctly.", file=sys.stderr)
     sys.exit(1)
 
-WATCH_DIRECTORY        = os.path.join(PROJECT_ROOT, "binaries/dionaea")
+# Canonical sample path: dionaea.cfg writes to var/lib/dionaea/binaries/ inside
+# the container and docker-compose.yml bind-mounts ./var to /opt/dionaea/var, so
+# on the host the samples land in dionaea/var/lib/dionaea/binaries.
+WATCH_DIRECTORY        = os.path.join(PROJECT_ROOT, "dionaea/var/lib/dionaea/binaries")
 LOG_FILE               = os.path.join(PROJECT_ROOT, "logs_and_reports/uploader.log")
 SUBMITTED_HASHES_FILE  = os.path.join(PROJECT_ROOT, "logs_and_reports/submitted_hashes.txt")
 
@@ -138,7 +141,7 @@ class MalwareHandler(FileSystemEventHandler):
             if response.status_code in (200, 201):
                 res_data = response.json()
                 sample_id = res_data.get("id", "unknown")
-                log.info(f"[SUCCESS] Sample ID: {sample_id}")
+                log.info(f"[SUCCESS] Sample ID: {sample_id} SHA256: {file_hash}")
                 log.info(f"[REPORT]  https://tria.ge/{sample_id}")
                 mark_as_submitted(file_hash)
 

@@ -16,6 +16,7 @@ import re
 import logging
 import os
 import sys
+import signal
 import socket
 import html
 import ipaddress
@@ -230,17 +231,27 @@ COUNTRY_MAP = {
 # ==============================================================================
 
 def load_state():
+    state = {}
     if os.path.exists(Config.STATE_FILE):
         try:
             with open(Config.STATE_FILE, "r") as f:
-                return json.load(f)
+                state = json.load(f)
         except Exception as e:
             log.warning(f"Failed to load state: {e}")
-    return {
-        "file_positions":       {},
-        "cowrie_search_after":  None,
-        "dionaea_search_after": None,
-    }
+            state = {}
+
+    state.setdefault("file_positions", {})
+    # Older state files kept a [@timestamp, _id] search_after cursor. Sorting on
+    # _id is gone (see fetch_es_events_search_after), so resume from the
+    # timestamp that cursor pointed at instead of re-reading the whole index.
+    for name in ("cowrie", "dionaea"):
+        legacy = state.pop(f"{name}_search_after", None)
+        state.setdefault(f"{name}_last_timestamp", None)
+        state.setdefault(f"{name}_boundary_ids", [])
+        if legacy and not state[f"{name}_last_timestamp"]:
+            state[f"{name}_last_timestamp"] = legacy[0]
+            state[f"{name}_boundary_ids"] = [legacy[1]] if len(legacy) > 1 else []
+    return state
 
 def save_state(state):
     """Atomic write pattern to prevent corruption during unexpected crashes."""
@@ -304,6 +315,8 @@ def es_raw_request(method, path, body=None):
             r = requests.post(url, auth=auth, json=body, verify=Config.ES_VERIFY_SSL, timeout=10)
         elif method == "PUT":
             r = requests.put(url, auth=auth, json=body, verify=Config.ES_VERIFY_SSL, timeout=10)
+        elif method == "DELETE":
+            r = requests.delete(url, auth=auth, json=body, verify=Config.ES_VERIFY_SSL, timeout=10)
         else:
             return 500, {}
         
@@ -642,14 +655,43 @@ def extract_conpot_timestamp(line):
             pass
     return datetime.now(timezone.utc).isoformat()
 
-def fetch_es_events_search_after(honeypot_name, last_search_after, extra_filter=None):
+PIT_KEEP_ALIVE       = "2m"
+MAX_EVENTS_PER_FETCH = 500
+
+def open_pit(index="filebeat-*"):
+    """Opens a point-in-time reader. search_after needs a unique tiebreak and
+    Elasticsearch 8 refuses to sort on _id (fielddata on _id is disabled since
+    8.0), so the tiebreak is _shard_doc inside a PIT."""
+    status, result = es_raw_request("POST", f"/{index}/_pit?keep_alive={PIT_KEEP_ALIVE}")
+    if status != 200:
+        log.error(f"Cannot open a point-in-time reader on {index}: HTTP {status} "
+                  f"{str(result)[:300]}")
+        return None
+    return result.get("id")
+
+def close_pit(pit_id):
+    if pit_id:
+        es_raw_request("DELETE", "/_pit", {"id": pit_id})
+
+def fetch_es_events_search_after(honeypot_name, last_timestamp, boundary_ids=None, extra_filter=None):
+    """Returns one page of events as (hits, last_timestamp, boundary_ids).
+
+    Sorted by [@timestamp, _shard_doc] inside a point-in-time reader: that is
+    the Elasticsearch 8 replacement for the old [@timestamp, _id] tiebreak,
+    which made every search fail with HTTP 400. The caller keeps the newest
+    @timestamp plus the ids of the events that share it, so the next cycle
+    resumes exactly where this one stopped instead of re-reading the window.
     """
-    Paginates through ES results using search_after with [@timestamp, _id]
-    to ensure zero data-loss across high-traffic bursts.
-    """
+    boundary_ids = list(boundary_ids or [])
+    seen = set(boundary_ids)
+    pit_id = open_pit("filebeat-*")
+    if not pit_id:
+        return [], last_timestamp, boundary_ids
+
     query = {
-        "size": 500,
-        "sort": [{"@timestamp": "asc"}, {"_id": "asc"}],
+        "size": MAX_EVENTS_PER_FETCH,
+        "sort": [{"@timestamp": {"order": "asc"}}, {"_shard_doc": {"order": "asc"}}],
+        "pit": {"id": pit_id, "keep_alive": PIT_KEEP_ALIVE},
         "query": {
             "bool": {
                 "must": [{"term": {"honeypot": honeypot_name}}]
@@ -657,26 +699,34 @@ def fetch_es_events_search_after(honeypot_name, last_search_after, extra_filter=
         }
     }
 
+    if last_timestamp:
+        query["query"]["bool"]["must"].append({"range": {"@timestamp": {"gte": last_timestamp}}})
+
     if extra_filter:
         query["query"]["bool"]["must"].append(extra_filter)
 
-    if last_search_after:
-        query["search_after"] = last_search_after
+    try:
+        status, result = es_raw_request("POST", "/_search", query)
+        if status != 200:
+            # Never fail silently again: a rejected query used to look like "no new events".
+            log.error(f"ES search honeypot={honeypot_name} failed: HTTP {status} "
+                      f"{str(result)[:300]}")
+            return [], last_timestamp, boundary_ids
 
-    status, result = es_raw_request("POST", "/filebeat-*/_search", query)
-    if status != 200:
-        return [], last_search_after
+        hits = [h for h in result.get("hits", {}).get("hits", []) if h.get("_id") not in seen]
+        if not hits:
+            return [], last_timestamp, boundary_ids
 
-    hits = result.get("hits", {}).get("hits", [])
-    if not hits:
-        return [], last_search_after
-
-    new_search_after = hits[-1]["sort"]
-    return hits, new_search_after
+        newest = hits[-1].get("_source", {}).get("@timestamp", last_timestamp)
+        boundary_ids = [h["_id"] for h in hits
+                        if h.get("_source", {}).get("@timestamp") == newest]
+        return hits, newest, boundary_ids
+    finally:
+        close_pit(pit_id)
 
 def process_cowrie(state, profiles):
-    search_after = state.get("cowrie_search_after")
-    hits, new_search_after = fetch_es_events_search_after("cowrie", search_after)
+    hits, last_ts, boundary_ids = fetch_es_events_search_after(
+        "cowrie", state.get("cowrie_last_timestamp"), state.get("cowrie_boundary_ids"))
     if not hits: return
 
     count = 0
@@ -710,12 +760,14 @@ def process_cowrie(state, profiles):
 
         count += 1
 
-    state["cowrie_search_after"] = new_search_after
+    state["cowrie_last_timestamp"] = last_ts
+    state["cowrie_boundary_ids"] = boundary_ids
     if count: log.info(f"Cowrie: {count} new events processed")
 
 def process_dionaea(state, profiles):
-    search_after = state.get("dionaea_search_after")
-    hits, new_search_after = fetch_es_events_search_after("dionaea", search_after, extra_filter={"match": {"message": "accepted"}})
+    hits, last_ts, boundary_ids = fetch_es_events_search_after(
+        "dionaea", state.get("dionaea_last_timestamp"), state.get("dionaea_boundary_ids"),
+        extra_filter={"match": {"message": "accepted"}})
     if not hits: return
 
     service_re = {
@@ -752,7 +804,8 @@ def process_dionaea(state, profiles):
         if not matched: add_score(p, "any_connection")
         count += 1
 
-    state["dionaea_search_after"] = new_search_after
+    state["dionaea_last_timestamp"] = last_ts
+    state["dionaea_boundary_ids"] = boundary_ids
     if count: log.info(f"Dionaea: {count} new events processed")
 
 def process_zeek_files(state, profiles):
@@ -836,16 +889,26 @@ def process_conpot(state, profiles):
 # MAIN LOOP
 # ==============================================================================
 
+STOP_REQUESTED = False
+
+def _request_stop(signum, _frame):
+    global STOP_REQUESTED
+    STOP_REQUESTED = True
+    log.info(f"Signal {signum} received: finishing this cycle, saving state and exiting")
+
 def main():
     log.info("=" * 60)
     log.info("Attacker Profile Builder Starting...")
     log.info(f"Target ES: {Config.ES_URL} | Index: {Config.ES_INDEX}")
     log.info("=" * 60)
 
+    signal.signal(signal.SIGTERM, _request_stop)
+    signal.signal(signal.SIGINT, _request_stop)
+
     create_index_if_needed()
     state = load_state()
 
-    while True:
+    while not STOP_REQUESTED:
         try:
             profiles = {}
             process_cowrie(state, profiles)
@@ -870,7 +933,16 @@ def main():
         except Exception as e:
             log.error(f"Execution loop error: {e}", exc_info=True)
 
-        time.sleep(Config.INTERVAL)
+        # Sleep in one-second slices so a SIGTERM is honoured promptly.
+        for _ in range(Config.INTERVAL):
+            if STOP_REQUESTED:
+                break
+            time.sleep(1)
+
+    # Never leave without the cursor: an interrupted cycle that loses it
+    # reprocesses the same window and inflates the counters.
+    save_state(state)
+    log.info("State saved. Attacker Profile Builder stopped.")
 
 if __name__ == "__main__":
     try:

@@ -11,6 +11,8 @@ Sends a concise daily summary to Telegram covering:
 
 import os
 import sys
+import html
+import re
 import requests
 import warnings
 from datetime import datetime
@@ -138,6 +140,14 @@ def send_telegram(message):
             data={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"},
             timeout=10
         )
+        if r.status_code == 400:
+            # Never lose the whole report over formatting: resend as plain text.
+            plain = re.sub(r"<[^>]+>", "", message)
+            r = requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+                data={"chat_id": TELEGRAM_CHAT_ID, "text": plain},
+                timeout=10
+            )
         if r.status_code != 200:
             print(f"[ERROR] Telegram returned {r.status_code}: {r.text[:100]}")
     except Exception as e:
@@ -157,7 +167,7 @@ def generate_report():
     conpot   = es_count(with_time([{"match": {"honeypot": "conpot"}}]))
     dionaea  = es_count(with_time([{"match": {"honeypot": "dionaea"}}]))
     suricata = es_count(with_time([
-        {"match": {"honeypot": "suricata_ids"}},
+        {"match": {"honeypot": "suricata"}},
         {"match": {"event_type": "alert"}}
     ]))
 
@@ -226,7 +236,9 @@ def generate_report():
     if top_pass:
         msg += f"🔑 <b>Top Passwords Tried</b>\n"
         for pwd, count in top_pass:
-            msg += f"  • {pwd}: {count}\n"
+            # Passwords are typed by attackers: a "<" here used to make Telegram
+            # reject the whole report with 400.
+            msg += f"  • {html.escape(str(pwd), quote=False)}: {count}\n"
 
     send_telegram(msg)
     print(f"[SUCCESS] Daily report sent at {now}")

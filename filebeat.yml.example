@@ -16,7 +16,8 @@
 #   sudo filebeat test output -c /etc/filebeat/filebeat.yml
 #
 # Field contract used by attacker_profiler.py / alert.py:
-#   * every event has `honeypot` = cowrie | conpot | dionaea | zeek | suricata
+#   * every event has `honeypot` = cowrie | conpot | dionaea | zeek | suricata |
+#     triage_uploader
 #   * Cowrie events keep their original JSON fields (src_ip, eventid, username,
 #     password, input, ...) at the document root.
 # ==============================================================================
@@ -106,6 +107,21 @@ filebeat.inputs:
           add_error_key: true
     fields:
       honeypot: suricata
+      sensor: iot-honeypot
+    fields_under_root: true
+
+  # ---------------------------------------------------------------------------
+  # Triage uploader (plain text) — logs_and_reports/uploader.log.
+  # alert.py raises the P1 MALWARE CAPTURED alert from the "SUCCESS" lines in
+  # this file, so without this input that alert can never fire.
+  # ---------------------------------------------------------------------------
+  - type: filestream
+    id: uploader-log
+    enabled: true
+    paths:
+      - "${PROJECT_ROOT:/home/youruser/honeypot}/logs_and_reports/uploader.log"
+    fields:
+      honeypot: triage_uploader
       sensor: iot-honeypot
     fields_under_root: true
 

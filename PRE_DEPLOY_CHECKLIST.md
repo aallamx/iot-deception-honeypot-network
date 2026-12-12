@@ -308,7 +308,7 @@ ssh -p 2200 -L 8080:127.0.0.1:8080 user@<honeypot-ip>
 
 ```bash
 bash setup_autostart.sh
-systemctl status soc-proxy honeypot-alert honeypot-uploader honeypot-stack honeypot-egress honeypot-zeek --no-pager
+systemctl status soc-proxy honeypot-alert honeypot-uploader honeypot-profiler honeypot-stack honeypot-egress honeypot-zeek --no-pager
 systemctl list-timers 'honeypot-*'
 sudo reboot
 ```
@@ -319,6 +319,7 @@ After the reboot:
 - [ ] Zeek is back: `sudo bash start_zeek.sh status`.
 - [ ] The firewall is back: `sudo bash harden_egress.sh status`.
 - [ ] Timers are running: `systemctl list-timers 'honeypot-*'`.
+- [ ] The profiler is running as a service and saving its cursor: `systemctl status honeypot-profiler --no-pager` and `ls -l logs_and_reports/profiler_state.json`.
 - [ ] No service is in `failed`: `systemctl --failed`.
 
 ---
